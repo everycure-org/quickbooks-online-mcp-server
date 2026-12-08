@@ -36,23 +36,35 @@ for (const [prefix, bits] of [
   NON_PUBLIC.addSubnet(prefix, bits, "ipv4");
 }
 for (const [prefix, bits] of [
-  ["::", 128], // unspecified
-  ["::1", 128], // loopback
+  ["::", 96], // unspecified, loopback and IPv4-compatible (::a.b.c.d)
   ["64:ff9b::", 96], // NAT64
+  ["64:ff9b:1::", 48], // local-use NAT64
+  ["2001::", 32], // Teredo: carries an IPv4 address
+  ["2002::", 16], // 6to4: carries an IPv4 address
   ["fc00::", 7], // unique local
   ["fe80::", 10], // link-local
+  ["fec0::", 10], // site-local (deprecated)
   ["ff00::", 8], // multicast
 ] as const) {
   NON_PUBLIC.addSubnet(prefix, bits, "ipv6");
 }
 
+// Every public IPv6 address is global unicast. Anything outside this block is
+// refused whether or not it is named above, so a range nobody thought of is
+// not public by default.
+const GLOBAL_UNICAST_V6 = new net.BlockList();
+GLOBAL_UNICAST_V6.addSubnet("2000::", 3, "ipv6");
+
 /** True only for a public unicast address. Anything unrecognised is not public. */
 export function isPublicAddress(address: string): boolean {
   const family = net.isIP(address);
   if (family === 0) return false;
-  // IPv4-mapped IPv6 (::ffff:a.b.c.d) is never a legitimate answer for a
-  // public host and is a classic way around an IPv4 check.
-  if (family === 6 && /^::ffff:/i.test(address)) return false;
+  if (family === 6) {
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d) is never a legitimate answer for a
+    // public host and is a classic way around an IPv4 check.
+    if (/^::ffff:/i.test(address)) return false;
+    if (!GLOBAL_UNICAST_V6.check(address, "ipv6")) return false;
+  }
   return !NON_PUBLIC.check(address, family === 6 ? "ipv6" : "ipv4");
 }
 

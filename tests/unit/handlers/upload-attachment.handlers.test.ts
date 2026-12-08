@@ -303,7 +303,10 @@ describe('uploadAttachmentFromUrl', () => {
     });
 
     it('refuses a host when any address it resolves to is not public', async () => {
-      for (const bad of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '::1', 'fe80::1', 'fd00::5', '::ffff:10.0.0.1']) {
+      for (const bad of [
+        '10.1.2.3', '127.0.0.1', '169.254.169.254', '::1', 'fe80::1', 'fd00::5', '::ffff:10.0.0.1',
+        '2002:7f00:1::', '2001:0:a00:1::', '::127.0.0.1',
+      ]) {
         answer([{ address: '93.184.216.34', family: 4 }, { address: bad, family: bad.includes(':') ? 6 : 4 }]);
         const { err, address } = await lookup({ all: true });
         expect(err?.message).toBe('Host "files.example.com" does not resolve to a public address; refused');
@@ -331,6 +334,40 @@ describe('uploadAttachmentFromUrl', () => {
       '2606:4700:4700::1111', '2001:4860:4860::8888'];
     expect(notPublic.filter((a) => isPublicAddress(a))).toEqual([]);
     expect(isPublic.filter((a) => !isPublicAddress(a))).toEqual([]);
+  });
+
+  // IPv6 forms that carry or stand for an IPv4 address, so a private IPv4
+  // target can hide behind an address that looks global.
+  it('treats 6to4 addresses (2002::/16) as not public', () => {
+    // 2002:AABB:CCDD:: embeds the IPv4 address AA.BB.CC.DD.
+    for (const address of ['2002:7f00:1::', '2002:a00:1::', '2002:a9fe:a9fe::', '2002:c0a8:101::1', '2002:808:808::', '2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff']) {
+      expect(isPublicAddress(address)).toBe(false);
+    }
+    // The neighbours on either side are ordinary global addresses.
+    expect(isPublicAddress('2001:4860:4860::8888')).toBe(true);
+    expect(isPublicAddress('2003::1')).toBe(true);
+  });
+
+  it('treats Teredo addresses (2001::/32) as not public', () => {
+    for (const address of ['2001::1', '2001:0:4136:e378:8000:63bf:f5ff:fffe', '2001:0:a00:1::', '2001:0:ffff:ffff:ffff:ffff:ffff:ffff']) {
+      expect(isPublicAddress(address)).toBe(false);
+    }
+    // 2001:1::/32 and up are not Teredo.
+    expect(isPublicAddress('2001:1::1')).toBe(true);
+  });
+
+  it('treats IPv4-compatible addresses (::a.b.c.d) as not public', () => {
+    for (const address of ['::127.0.0.1', '::10.0.0.1', '::a00:1', '::169.254.169.254', '::8.8.8.8', '::808:808', '0:0:0:0:0:0:7f00:1']) {
+      expect(isPublicAddress(address)).toBe(false);
+    }
+  });
+
+  it('treats every IPv6 address outside global unicast (2000::/3) as not public', () => {
+    for (const address of ['64:ff9b:1::a00:1', 'fec0::1', '100::1', '1fff::1', '4000::1', 'fe80::1%eth0', '0:0:0:0:0:ffff:7f00:1']) {
+      expect(isPublicAddress(address)).toBe(false);
+    }
+    expect(isPublicAddress('2000::1')).toBe(true);
+    expect(isPublicAddress('3fff:ffff::1')).toBe(true);
   });
 
   it('treats a 3xx without a Location header as a redirect too', async () => {
