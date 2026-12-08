@@ -5,45 +5,9 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { AsyncLocalStorage } from 'async_hooks';
-import { createHash } from 'crypto';
 import open from 'open';
-import { UserSession, getSession, setSession, setRtIndex } from './redis-token-store.js';
+import { assertSingleUserMode, getRequestAuth } from './request-auth.js';
 import { getQboEnvironment } from '../helpers/qbo-config.js';
-
-// ── Per-user session context ─────────────────────────────────────────────────
-// Each MCP request runs inside AsyncLocalStorage carrying the authenticated
-// user's session so the singleton quickbooksClient uses the right credentials.
-
-interface RequestContext extends UserSession {
-  sessionKey: string;  // Redis key: qbo:user:<sha256(bearer_token)>
-}
-
-const requestALS = new AsyncLocalStorage<RequestContext>();
-
-/** In-memory access-token cache per session (single-replica safe). */
-const accessTokenCache = new Map<string, { accessToken: string; expiry: Date }>();
-
-/**
- * Hash a token for use as a Redis key fragment.
- * We only need the first 32 hex chars — collision probability is negligible.
- */
-export function tokenHash(token: string): string {
-  return createHash('sha256').update(token).digest('hex').slice(0, 32);
-}
-
-/**
- * Run `fn` within a per-user session context.
- * All tool handlers that call quickbooksClient.authenticate() will use the
- * credentials from this context automatically.
- */
-export function runWithUserSession<T>(
-  sessionKey: string,
-  session: UserSession,
-  fn: () => Promise<T>
-): Promise<T> {
-  return requestALS.run({ sessionKey, ...session }, fn);
-}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -87,9 +51,10 @@ class QuickbooksClient {
   private oauthClient: OAuthClient;
   private isAuthenticating: boolean = false;
   private redirectUri: string;
-  // Legacy single-user fields (used when no per-user ALS context is present)
-  private redisTokenLoaded: boolean = false;
   private needsReauth: boolean = false;
+  // QuickBooks instances for hosted requests, one per request. Kept apart from
+  // quickbooksInstance so that concurrent requests never see each other's.
+  private readonly requestInstances = new WeakMap<object, QuickBooks>();
 
   constructor(config: {
     clientId: string;
@@ -266,6 +231,8 @@ class QuickbooksClient {
   private refreshInFlight?: Promise<{ access_token: string; expires_in: number }>;
 
   async refreshAccessToken() {
+    // Never in the hosted server: it holds no refresh token of its own.
+    assertSingleUserMode();
     if (!this.refreshToken) {
       await this.startOAuthFlow();
 
@@ -304,20 +271,9 @@ class QuickbooksClient {
         // stale and will eventually stop working, silently breaking refresh.
         const newRefreshToken = token.refresh_token;
         if (newRefreshToken && newRefreshToken !== this.refreshToken) {
-          const ctx = requestALS.getStore();
-          if (ctx) {
-            // Per-user mode: update the session in ALS and Redis.
-            ctx.refreshToken = newRefreshToken;
-            const newRtHash = tokenHash(newRefreshToken);
-            setSession(ctx.sessionKey, { refreshToken: newRefreshToken, realmId: ctx.realmId }).catch(() => {});
-            setRtIndex(newRtHash, ctx.sessionKey).catch(() => {});
-            console.error(`[qbo-client] Refresh token rotated for session ${ctx.sessionKey.slice(-8)}`);
-          } else {
-            // Legacy single-user fallback
-            this.refreshToken = newRefreshToken;
-            try { this.saveTokensToEnv(); } catch { /* best effort */ }
-            console.error('[qbo-client] Refresh token rotated (single-user mode)');
-          }
+          this.refreshToken = newRefreshToken;
+          try { this.saveTokensToEnv(); } catch { /* best effort */ }
+          console.error('[qbo-client] Refresh token rotated');
         }
 
         // Surface the refresh token's own remaining lifetime for observability.
@@ -352,48 +308,36 @@ class QuickbooksClient {
   }
 
   async authenticate() {
-    const ctx = requestALS.getStore();
+    const requestAuth = getRequestAuth();
 
-    if (ctx) {
-      // ── Per-user mode ────────────────────────────────────────────────────
-      // Check in-memory access token cache for this session.
-      const cached = accessTokenCache.get(ctx.sessionKey);
-      const now = new Date();
-      let accessToken: string;
-
-      if (cached && cached.expiry > now) {
-        accessToken = cached.accessToken;
-      } else {
-        // Temporarily set instance fields so refreshAccessToken() can use them.
-        this.refreshToken = ctx.refreshToken;
-        this.realmId = ctx.realmId;
-        const result = await this.refreshAccessToken();
-        accessToken = result.access_token;
-        accessTokenCache.set(ctx.sessionKey, {
-          accessToken,
-          expiry: new Date(now.getTime() + result.expires_in * 1000 - 60_000), // 1 min early
-        });
+    if (requestAuth) {
+      // ── Hosted mode ──────────────────────────────────────────────────────
+      // The HTTP layer validated the caller's access token with Intuit for
+      // this company. Use exactly that token. No refresh token is passed, so
+      // neither this client nor node-quickbooks can mint a different one.
+      let instance = this.requestInstances.get(requestAuth);
+      if (!instance) {
+        instance = new QuickBooks(
+          this.clientId,
+          this.clientSecret,
+          requestAuth.accessToken,
+          false,
+          requestAuth.realmId,
+          this.environment === 'sandbox',
+          false,
+          null,
+          '2.0',
+          undefined
+        );
+        this.requestInstances.set(requestAuth, instance);
       }
-
-      this.quickbooksInstance = new QuickBooks(
-        this.clientId,
-        this.clientSecret,
-        accessToken,
-        false,
-        ctx.realmId,
-        this.environment === 'sandbox',
-        false,
-        null,
-        '2.0',
-        ctx.refreshToken
-      );
-      // Keep instance fields in sync for getAuthCredentials()
-      this.accessToken = accessToken;
-      this.realmId = ctx.realmId;
-      return this.quickbooksInstance;
+      return instance;
     }
 
-    // ── Legacy single-user fallback (no ALS context) ─────────────────────
+    // ── Single-user mode (stdio; no request credentials) ─────────────────
+    // The hosted server stops here: without request credentials there is
+    // nothing it may call QuickBooks with.
+    assertSingleUserMode();
     if (!this.refreshToken) {
       this.needsReauth = true;
       throw new Error('QuickBooks refresh token not found — re-authorization required');
@@ -421,6 +365,15 @@ class QuickbooksClient {
   }
   
   getQuickbooks() {
+    const requestAuth = getRequestAuth();
+    if (requestAuth) {
+      const instance = this.requestInstances.get(requestAuth);
+      if (!instance) {
+        throw new Error('Quickbooks not authenticated. Call authenticate() first');
+      }
+      return instance;
+    }
+    assertSingleUserMode();
     if (!this.quickbooksInstance) {
       throw new Error('Quickbooks not authenticated. Call authenticate() first');
     }
@@ -428,6 +381,15 @@ class QuickbooksClient {
   }
 
   getAuthCredentials(): { accessToken: string; realmId: string; isSandbox: boolean } {
+    const requestAuth = getRequestAuth();
+    if (requestAuth) {
+      return {
+        accessToken: requestAuth.accessToken,
+        realmId: requestAuth.realmId,
+        isSandbox: this.environment === 'sandbox',
+      };
+    }
+    assertSingleUserMode();
     if (!this.accessToken || !this.realmId) {
       throw new Error('Quickbooks not authenticated. Call authenticate() first');
     }
@@ -443,10 +405,8 @@ class QuickbooksClient {
     return this.needsReauth;
   }
 
-  /** Called by the /token handler after a successful OAuth re-authorization. */
   clearReauthFlag(): void {
     this.needsReauth = false;
-    this.redisTokenLoaded = false; // force re-read of fresh token from Redis on next call
   }
 
 }
