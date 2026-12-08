@@ -69,3 +69,25 @@ export function getAllowedNegativeItemIds(): string[] {
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+const HOSTNAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const IPV4_LIKE = /^[0-9.]+$/;
+
+/**
+ * Hosts upload_attachment_from_url may download from, e.g.
+ * "files.example.com,uploads.example.org". Comma separated, exact host names:
+ * no scheme, port, path, wildcard or IP address. Empty (the default) turns
+ * the tool off. A malformed entry throws, so a typo cannot widen the list.
+ */
+export function getUploadAllowedHosts(): string[] {
+  const hosts = (process.env.QBO_UPLOAD_ALLOWED_HOSTS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  for (const host of hosts) {
+    if (!HOSTNAME.test(host) || IPV4_LIKE.test(host)) {
+      throw new Error(`QBO_UPLOAD_ALLOWED_HOSTS has an entry that is not a host name: "${host}"`);
+    }
+  }
+  return hosts;
+}

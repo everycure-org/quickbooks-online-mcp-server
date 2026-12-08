@@ -6,7 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import open from 'open';
-import { getRequestAuth } from './request-auth.js';
+import { assertSingleUserMode, getRequestAuth } from './request-auth.js';
 import { getQboEnvironment } from '../helpers/qbo-config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -231,6 +231,8 @@ class QuickbooksClient {
   private refreshInFlight?: Promise<{ access_token: string; expires_in: number }>;
 
   async refreshAccessToken() {
+    // Never in the hosted server: it holds no refresh token of its own.
+    assertSingleUserMode();
     if (!this.refreshToken) {
       await this.startOAuthFlow();
 
@@ -333,6 +335,9 @@ class QuickbooksClient {
     }
 
     // ── Single-user mode (stdio; no request credentials) ─────────────────
+    // The hosted server stops here: without request credentials there is
+    // nothing it may call QuickBooks with.
+    assertSingleUserMode();
     if (!this.refreshToken) {
       this.needsReauth = true;
       throw new Error('QuickBooks refresh token not found — re-authorization required');
@@ -368,6 +373,7 @@ class QuickbooksClient {
       }
       return instance;
     }
+    assertSingleUserMode();
     if (!this.quickbooksInstance) {
       throw new Error('Quickbooks not authenticated. Call authenticate() first');
     }
@@ -383,6 +389,7 @@ class QuickbooksClient {
         isSandbox: this.environment === 'sandbox',
       };
     }
+    assertSingleUserMode();
     if (!this.accessToken || !this.realmId) {
       throw new Error('Quickbooks not authenticated. Call authenticate() first');
     }

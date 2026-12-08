@@ -34,3 +34,30 @@ export function runWithAccessToken<T>(auth: RequestAuth, fn: () => Promise<T>): 
 export function getRequestAuth(): RequestAuth | undefined {
   return storage.getStore();
 }
+
+let hostedMode = false;
+
+/**
+ * Called once by the hosted (HTTP) entrypoint before it listens. From then on
+ * this process only ever calls QuickBooks with a caller's own access token:
+ * the single-user refresh token path is closed and cannot be reopened.
+ */
+export function enableHostedMode(): void {
+  hostedMode = true;
+}
+
+export function isHostedMode(): boolean {
+  return hostedMode;
+}
+
+/**
+ * Throws in the hosted server. Call it wherever the single-user (stdio)
+ * credentials would otherwise be used because no request credentials exist.
+ */
+export function assertSingleUserMode(): void {
+  if (hostedMode) {
+    throw new Error(
+      "No request credentials: the hosted server only calls QuickBooks with the caller's own access token"
+    );
+  }
+}

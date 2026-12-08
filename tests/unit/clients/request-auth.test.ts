@@ -1,5 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
-import { getRequestAuth, runWithAccessToken } from '../../../src/clients/request-auth';
+import {
+  assertSingleUserMode,
+  enableHostedMode,
+  getRequestAuth,
+  isHostedMode,
+  runWithAccessToken,
+} from '../../../src/clients/request-auth';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -59,5 +65,18 @@ describe('request-auth', () => {
       })
     ).rejects.toThrow('runWithAccessToken needs an access token and a realm id');
     expect(ran).toBe(false);
+  });
+
+  // Last: hosted mode cannot be turned off again in the same process.
+  it('closes the single-user path for good once hosted mode is on', () => {
+    expect(isHostedMode()).toBe(false);
+    expect(() => assertSingleUserMode()).not.toThrow();
+
+    enableHostedMode();
+
+    expect(isHostedMode()).toBe(true);
+    expect(() => assertSingleUserMode()).toThrow(
+      "No request credentials: the hosted server only calls QuickBooks with the caller's own access token"
+    );
   });
 });

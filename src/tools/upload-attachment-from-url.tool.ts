@@ -4,7 +4,8 @@ import { z } from "zod";
 
 const toolName = "upload_attachment_from_url";
 const toolDescription =
-  "Download a file from a public URL and upload it as an attachment to QuickBooks Online. " +
+  "Download a file from an https URL on an allowed host and upload it as an attachment to QuickBooks Online. " +
+  "Turned off unless the operator has set QBO_UPLOAD_ALLOWED_HOSTS; only hosts on that list are fetched and redirects are not followed. " +
   "Supported file types: PDF, PNG, JPEG (detected automatically from the response Content-Type). " +
   "Optionally attach the uploaded file to a QuickBooks entity (e.g. Bill, Invoice, Purchase) by providing attachable_ref. " +
   "Returns the QuickBooks Attachable object including its Id, which can be used with update_attachable to link it to additional entities.";
@@ -14,7 +15,7 @@ const toolSchema = z.object({
     .string()
     .url()
     .describe(
-      "Public URL of the file to download and upload. Must be accessible without authentication. Only http and https URLs are supported."
+      "https URL of the file to download and upload, on a host the operator has allowed. Must be accessible without authentication and must not redirect."
     ),
   file_name: z
     .string()
